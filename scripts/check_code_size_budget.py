@@ -41,9 +41,19 @@ def is_production_rust_file(path: Path) -> bool:
     rel = path.relative_to(REPO_ROOT).as_posix()
     if path.suffix != ".rs":
         return False
-    if rel.startswith("tests/") or "/tests/" in rel:
+    parts = rel.split("/")
+    if parts[0] == "tests" or any(
+        part == "tests" or part.endswith("_tests") or part.endswith("_test") or part.startswith("tests_")
+        for part in parts
+    ):
         return False
-    if path.name == "tests.rs":
+    name = path.name
+    if (
+        name == "tests.rs"
+        or name.endswith("_tests.rs")
+        or name.endswith("_test.rs")
+        or name.startswith("tests_")
+    ):
         return False
     return True
 
