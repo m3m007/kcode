@@ -15,10 +15,9 @@ name = "jcode_app_core"
 path = "src/lib.rs"
 
 [dependencies]
-# Memory allocator (reduces fragmentation for long-running server)
-tikv-jemallocator = { version = "0.6", features = ["unprefixed_malloc_on_supported_platforms"], optional = true }
-tikv-jemalloc-ctl = { version = "0.6", optional = true }
-tikv-jemalloc-sys = { version = "0.6", optional = true }
+# NOTE: the jemalloc allocator stats live in `jcode-base` (process_memory) and
+# local embeddings live in `jcode-base` (embedding); this crate forwards those
+# features to jcode-base rather than depending on the backing crates directly.
 
 # Async runtime
 tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
@@ -56,8 +55,8 @@ urlencoding = "2"        # URL encoding for web search
 uuid = { version = "1", features = ["v4", "v5"] }
 proctitle = "0.1"
 
-# Embeddings (local inference) - behind feature flag (163 crates, slow to compile)
-jcode-embedding = { path = "../jcode-embedding", optional = true }
+# Embeddings (local inference) live in jcode-base; this crate forwards the
+# `embeddings` feature to jcode-base rather than depending on jcode-embedding.
 jcode-gateway-types = { path = "../jcode-gateway-types" }
 jcode-import-core = { path = "../jcode-import-core" }
 jcode-logging = { path = "../jcode-logging" }
@@ -114,6 +113,11 @@ jcode-background-types = { path = "../jcode-background-types" }
 jcode-batch-types = { path = "../jcode-batch-types" }
 jcode-build-support = { path = "../jcode-build-support" }
 jcode-build-meta = { path = "../jcode-build-meta" }
+
+# Foundational layer (provider, auth, config, session, message, memory, ...).
+# Re-exported via `pub use jcode_base::*` in lib.rs. default-features=false so
+# this crate controls jcode-base's optional features (see [features] below).
+jcode-base = { path = "../jcode-base", default-features = false }
 jcode-compaction-core = { path = "../jcode-compaction-core" }
 jcode-config-types = { path = "../jcode-config-types" }
 jcode-core = { path = "../jcode-core" }
@@ -147,19 +151,12 @@ aws-sdk-sts = "1.103.0"
 
 [features]
 default = ["pdf", "embeddings"]
-jemalloc = [
-    "dep:tikv-jemallocator",
-    "dep:tikv-jemalloc-ctl",
-    "dep:tikv-jemalloc-sys",
-    "tikv-jemallocator/stats",
-    "tikv-jemalloc-ctl/stats",
-]
-jemalloc-prof = [
-    "jemalloc",
-    "tikv-jemallocator/profiling",
-    "tikv-jemalloc-ctl/profiling",
-]
-embeddings = ["dep:jcode-embedding"]
+# jemalloc allocator stats live in jcode-base (process_memory); forward there.
+jemalloc = ["jcode-base/jemalloc"]
+jemalloc-prof = ["jcode-base/jemalloc-prof"]
+# local embeddings live in jcode-base (embedding); forward there.
+embeddings = ["jcode-base/embeddings"]
+# PDF text extraction lives in this crate (tool/read.rs).
 pdf = ["dep:jcode-pdf"]
 
 [target.'cfg(windows)'.dependencies]
