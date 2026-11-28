@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 
 mod display;
 mod update_policy;
@@ -19,6 +20,108 @@ pub use keybindings::{
     KeybindingPlatform, KeybindingProvenance, PlatformDefault, default_binding, default_binding_or,
     keybinding_default, keybinding_defaults_report, validate_keybinding_defaults,
 };
+
+/// Environment variable that overrides the scratch state root.
+///
+/// When set to a non-empty value it is used as the root for every default state
+/// path ([`scratch_state_path`]) instead of the per-repository directory under
+/// `~/.local/state/kcode/`. It does NOT change what `KCODE_HOME` means: `KCODE_HOME`
+/// redirects the whole kcode home (including `config.toml`), while
+/// `KCODE_STATE_DIR` redirects only generated state. If both are set,
+/// `KCODE_STATE_DIR` wins for these paths.
+pub const STATE_DIR_ENV: &str = "KCODE_STATE_DIR";
+
+/// Platform state directory that hosts the kcode scratch tree.
+///
+/// Windows prefers `%LOCALAPPDATA%`; every other platform follows the brief's
+/// `~/.local/state` layout. The final fallback is the OS temp dir, never the
+/// working directory, so a missing home can never make a default state path
+/// CWD-relative again.
+fn platform_state_dir() -> PathBuf {
+    #[cfg(windows)]
+    if let Some(dir) = std::env::var_os("LOCALAPPDATA").filter(|value| !value.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    if let Some(home) = std::env::var_os("HOME").filter(|value| !value.is_empty()) {
+        return PathBuf::from(home).join(".local").join("state");
+    }
+    if let Some(profile) = std::env::var_os("USERPROFILE").filter(|value| !value.is_empty()) {
+        return PathBuf::from(profile).join(".local").join("state");
+    }
+    std::env::temp_dir().join("kcode-state")
+}
+
+/// Deterministic, filesystem-safe key for a working directory.
+///
+/// The same directory always produces the same 16-hex-character key, and two
+/// different directories produce different keys (up to hash collision). The
+/// canonical path is hashed when available so a symlinked route to the same
+/// checkout shares one state directory; otherwise the raw path is hashed.
+///
+/// `DefaultHasher` is std-only and stable for a given Rust release, which keeps
+/// this free of a new dependency (the brief forbids adding one).
+pub fn repo_state_key(working_dir: &Path) -> String {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    let canonical = std::fs::canonicalize(working_dir).unwrap_or_else(|_| working_dir.to_path_buf());
+    let mut hasher = DefaultHasher::new();
+    canonical.to_string_lossy().hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+/// Root directory for kcode's generated state (progress/plan documents, flush
+/// bookkeeping, prune cache, search index).
+///
+/// Precedence, highest first:
+/// 1. `KCODE_STATE_DIR`, when set and non-empty, used as the root (a relative
+///    value is resolved against the current directory so the result is always
+///    absolute).
+/// 2. `~/.local/state/kcode/<repo-hash>/`, where `<repo-hash>` is
+///    [`repo_state_key`] of the current working directory. Two different
+///    checkouts therefore never share state, and one checkout keeps the same
+///    directory across runs and sessions.
+///
+/// This is deliberately NOT derived from `KCODE_HOME`: `KCODE_HOME` remains a
+/// config-home override that redirects the entire kcode home, and the scratch
+/// root above still applies unless `KCODE_STATE_DIR` is explicitly set.
+///
+/// The directory is created best-effort so a missing scratch tree can never
+/// fail a run; errors are ignored because every writer also creates its own
+/// parents.
+pub fn scratch_state_root() -> PathBuf {
+    let root = match std::env::var_os(STATE_DIR_ENV).filter(|value| !value.is_empty()) {
+        Some(dir) => {
+            let path = PathBuf::from(dir);
+            if path.is_absolute() {
+                path
+            } else {
+                std::env::current_dir()
+                    .unwrap_or_else(|_| PathBuf::from("."))
+                    .join(path)
+            }
+        }
+        None => {
+            let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            platform_state_dir().join("kcode").join(repo_state_key(&cwd))
+        }
+    };
+    let _ = std::fs::create_dir_all(&root);
+    root
+}
+
+/// Absolute path for a generated state file named by `relative`, under
+/// [`scratch_state_root`].
+///
+/// `relative` may contain subdirectories (`progress/flush-state.json`). The
+/// result is always absolute, so a run started in directory A and resumed from
+/// directory B writes to the same file.
+pub fn scratch_state_path(relative: &str) -> String {
+    scratch_state_root()
+        .join(relative)
+        .to_string_lossy()
+        .into_owned()
+}
 
 /// Compaction mode
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -399,16 +502,19 @@ pub struct ProgressConfig {
     /// Zero disables the token trigger.
     pub flush_token_threshold: u64,
 
-    /// Path the nudge asks the model to write, relative to the working
-    /// directory. Also the file the nudge names first.
+    /// Path the nudge asks the model to write. Absolute by default, resolved
+    /// under [`scratch_state_root`] so it never lands in the working tree; an
+    /// explicit config/env value (including a relative one) is honoured as is.
     pub progress_file: String,
 
-    /// Companion planning document named by the nudge.
+    /// Companion planning document named by the nudge. Absolute by default,
+    /// same resolution as [`Self::progress_file`].
     pub plan_file: String,
 
     /// Machine-checked flush bookkeeping (`last_flush_ts`, `last_flush_turn`,
     /// `last_flush_tokens`). JSON rather than Markdown because the model is
-    /// less likely to rewrite structured state it did not author.
+    /// less likely to rewrite structured state it did not author. Absolute by
+    /// default, same resolution as [`Self::progress_file`].
     pub state_file: String,
 
     /// When true the nudge lists the progress and plan paths so the model knows
@@ -427,9 +533,9 @@ impl Default for ProgressConfig {
             flush_interval_seconds: 600,
             flush_every_turns: 5,
             flush_token_threshold: 40_000,
-            progress_file: ".kcode/progress.md".to_string(),
-            plan_file: ".kcode/plan.md".to_string(),
-            state_file: ".kcode/progress/flush-state.json".to_string(),
+            progress_file: scratch_state_path("progress.md"),
+            plan_file: scratch_state_path("plan.md"),
+            state_file: scratch_state_path("progress/flush-state.json"),
             inject_doc_paths: true,
             nudge_max_chars: 8_000,
         }
@@ -488,9 +594,11 @@ pub struct ContextPruneConfig {
     /// bodies). When false, Rust files go through the general text compressor.
     pub skeleton: bool,
 
-    /// Path of the SQLite content-hash cache holding raw payloads, relative to
-    /// the working directory (or absolute). Empty disables the cache, which
-    /// means the raw payload is not retained and compression still runs.
+    /// Path of the SQLite content-hash cache holding raw payloads. Absolute by
+    /// default, resolved under [`scratch_state_root`]; an explicit config/env
+    /// value (including a relative one) is honoured as is. Empty disables the
+    /// cache, which means the raw payload is not retained and compression still
+    /// runs.
     pub cache_path: String,
 }
 
@@ -503,7 +611,7 @@ impl Default for ContextPruneConfig {
             min_bytes: 2048,
             repeated_threshold: 3,
             skeleton: true,
-            cache_path: ".kcode/prune/cache.db".to_string(),
+            cache_path: scratch_state_path("prune/cache.db"),
         }
     }
 }
@@ -628,9 +736,9 @@ pub struct SearchIndexConfig {
     /// index file.
     pub enabled: bool,
 
-    /// Path of the SQLite index, relative to the working directory (or
-    /// absolute). Empty restores the default. No path is hardcoded in Rust
-    /// beyond this config default, which is itself overridable.
+    /// Path of the SQLite index. Absolute by default, resolved under
+    /// [`scratch_state_root`]; an explicit config/env value (including a
+    /// relative one) is honoured as is. Empty restores the default.
     pub index_path: String,
 
     /// When the index is refreshed:
@@ -655,7 +763,7 @@ impl Default for SearchIndexConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            index_path: ".kcode/search/index.db".to_string(),
+            index_path: scratch_state_path("search/index.db"),
             refresh: "on_write".to_string(),
             max_results: 50,
             max_file_bytes: 1_048_576,

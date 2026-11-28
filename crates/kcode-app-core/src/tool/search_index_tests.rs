@@ -210,9 +210,13 @@ async fn shipped_default_is_off_and_disabled_creates_no_index_file() {
         !default.enabled,
         "the shipped default must be disabled, found enabled=true"
     );
-    assert_eq!(
-        default.index_path, ".kcode/search/index.db",
-        "the shipped default index path must be under .kcode/search"
+    assert!(
+        std::path::Path::new(&default.index_path).is_absolute(),
+        "the shipped default index path must be absolute, never CWD-relative"
+    );
+    assert!(
+        default.index_path.ends_with("search/index.db"),
+        "the shipped default index path must be the search index file"
     );
 
     // Serialized against the env-override test below: while that test has

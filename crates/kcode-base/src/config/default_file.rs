@@ -507,18 +507,22 @@ flush_interval_seconds = 600
 flush_every_turns = 5
 # Tertiary trigger: tokens consumed since the last flush. 0 disables it.
 flush_token_threshold = 40000
-# Documents the nudge names, relative to the working directory.
-progress_file = ".kcode/progress.md"
-plan_file = ".kcode/plan.md"
+# Documents the nudge names. Defaults resolve under an absolute per-repo
+# scratch root (~/.local/state/kcode/<repo-hash>/) so they never land in the
+# working tree. KCODE_STATE_DIR overrides the root; uncomment a key to pin an
+# explicit path.
+# progress_file = "/path/to/progress.md"
+# plan_file = "/path/to/plan.md"
 # Machine-checked flush bookkeeping (last_flush_ts/last_flush_turn/
 # last_flush_tokens). Written by kcode, not by the model.
-state_file = ".kcode/progress/flush-state.json"
+# state_file = "/path/to/flush-state.json"
 # List the two document paths inside the nudge so the model knows what to write.
 inject_doc_paths = true
 # Hard cap on the rendered nudge, mirroring the hook-context cap.
 nudge_max_chars = 8000
 # Env overrides: KCODE_FLUSH_INTERVAL_SECONDS, KCODE_FLUSH_EVERY_TURNS,
-# KCODE_FLUSH_TOKEN_THRESHOLD, KCODE_PROGRESS_FILE.
+# KCODE_FLUSH_TOKEN_THRESHOLD, KCODE_PROGRESS_FILE, KCODE_PLAN_FILE,
+# KCODE_STATE_FILE.
 
 [context_prune]
 # Deterministic, byte-stable compression of what enters context, from the
@@ -552,9 +556,10 @@ repeated_threshold = 3
 skeleton = true
 # SQLite content-hash cache holding the RAW payloads, keyed by SHA-256 of the
 # input, so the model can retrieve the full output after it was compressed.
-# Relative to the working directory. Empty disables the cache (compression
-# still runs, but the raw payload is not retained).
-cache_path = ".kcode/prune/cache.db"
+# Defaults under the absolute per-repo scratch root (KCODE_STATE_DIR overrides
+# the root). Empty disables the cache (compression still runs, but the raw
+# payload is not retained).
+# cache_path = "/path/to/cache.db"
 # Env overrides: KCODE_PRUNE_ENABLED, KCODE_PRUNE_MIN_BYTES,
 # KCODE_PRUNE_REPEATED_THRESHOLD, KCODE_PRUNE_SKELETON, KCODE_PRUNE_CACHE_PATH.
 
@@ -612,8 +617,9 @@ run_hooks_in_parallel = false
 # Env overrides: KCODE_SEARCH_ENABLED, KCODE_SEARCH_INDEX_PATH,
 # KCODE_SEARCH_REFRESH, KCODE_SEARCH_MAX_RESULTS.
 enabled = false
-# Path of the SQLite index, relative to the working directory (or absolute).
-index_path = ".kcode/search/index.db"
+# Path of the SQLite index. Defaults under the absolute per-repo scratch root
+# (KCODE_STATE_DIR overrides the root). Uncomment to pin an explicit path.
+# index_path = "/path/to/index.db"
 # When the index is refreshed. on_write refreshes before every call (always
 # fresh, cheap because the refresh is incremental); on_query refreshes only when
 # the freshness check says the index is stale; manual never refreshes
@@ -1143,12 +1149,30 @@ mod tests {
         assert_eq!(config.progress.flush_interval_seconds, 600);
         assert_eq!(config.progress.flush_every_turns, 5);
         assert_eq!(config.progress.flush_token_threshold, 40_000);
-        assert_eq!(config.progress.progress_file, ".kcode/progress.md");
-        assert_eq!(config.progress.plan_file, ".kcode/plan.md");
-        assert_eq!(
-            config.progress.state_file,
-            ".kcode/progress/flush-state.json"
-        );
+        // The shipped template leaves the five state paths unset so the serde
+        // defaults apply: absolute paths under the per-repo scratch root, never
+        // a working-directory-relative `.kcode/` path.
+        for (path, suffix) in [
+            (&config.progress.progress_file, "progress.md"),
+            (&config.progress.plan_file, "plan.md"),
+            (&config.progress.state_file, "progress/flush-state.json"),
+            (&config.context_prune.cache_path, "prune/cache.db"),
+            (&config.search_index.index_path, "search/index.db"),
+        ] {
+            let resolved = std::path::Path::new(path);
+            assert!(
+                resolved.is_absolute(),
+                "shipped default {path} must be absolute, never CWD-relative"
+            );
+            assert!(
+                resolved.ends_with(suffix),
+                "shipped default {path} must end with {suffix}"
+            );
+            assert!(
+                !path.starts_with(".kcode/") && !path.contains("/.kcode/"),
+                "shipped default {path} must not point into a working-tree .kcode dir"
+            );
+        }
         assert!(config.progress.inject_doc_paths);
         assert_eq!(config.progress.nudge_max_chars, 8_000);
         assert!(
@@ -1168,9 +1192,13 @@ mod tests {
             !config.search_index.enabled,
             "the shipped user config must leave the search_index tool opt-in"
         );
-        assert_eq!(
-            config.search_index.index_path, ".kcode/search/index.db",
-            "the shipped user config must keep the default index path"
+        assert!(
+            std::path::Path::new(&config.search_index.index_path).is_absolute(),
+            "the shipped user config must leave the index path absolute"
+        );
+        assert!(
+            config.search_index.index_path.ends_with("search/index.db"),
+            "the shipped default index path must be the search index file"
         );
         assert_eq!(
             config.search_index.effective_refresh(),

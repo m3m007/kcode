@@ -416,9 +416,16 @@ fn flushing_updates_the_persisted_state() {
 
 #[test]
 fn state_file_path_resolves_relative_to_the_working_dir() {
-    let config = cfg();
+    // Relative values in an explicit config keep resolving against the session
+    // working directory. The shipped default is absolute, so set the relative
+    // value under test explicitly instead of relying on it.
+    let mut config = cfg();
+    config.state_file = ".kcode/progress/flush-state.json".to_string();
     let resolved = state_file_path(&config, Some("/tmp/some-session"));
-    assert_eq!(resolved, PathBuf::from("/tmp/some-session/.kcode/progress/flush-state.json"));
+    assert_eq!(
+        resolved,
+        PathBuf::from("/tmp/some-session/.kcode/progress/flush-state.json")
+    );
 
     // Absolute paths are honoured verbatim.
     let mut absolute = cfg();
@@ -440,9 +447,27 @@ fn progress_defaults_match_the_documented_values() {
     assert_eq!(config.flush_interval_seconds, 600);
     assert_eq!(config.flush_every_turns, 5);
     assert_eq!(config.flush_token_threshold, 40_000);
-    assert_eq!(config.progress_file, ".kcode/progress.md");
-    assert_eq!(config.plan_file, ".kcode/plan.md");
-    assert_eq!(config.state_file, ".kcode/progress/flush-state.json");
+    // The default paths are absolute, under the per-repo scratch root, never a
+    // working-tree-relative `.kcode/` path.
+    for (path, suffix) in [
+        (&config.progress_file, "progress.md"),
+        (&config.plan_file, "plan.md"),
+        (&config.state_file, "progress/flush-state.json"),
+    ] {
+        let resolved = Path::new(path);
+        assert!(
+            resolved.is_absolute(),
+            "default {path} must be absolute, not CWD-relative"
+        );
+        assert!(
+            resolved.ends_with(suffix),
+            "default {path} must end with {suffix}"
+        );
+        assert!(
+            !path.starts_with(".kcode/") && !path.contains("/.kcode/"),
+            "default {path} must not live in a working-tree .kcode dir"
+        );
+    }
     assert!(config.inject_doc_paths);
     assert_eq!(config.nudge_max_chars, 8_000);
 }

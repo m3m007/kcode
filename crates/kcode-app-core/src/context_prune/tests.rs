@@ -491,7 +491,14 @@ fn config_defaults_match_the_documented_values() {
     assert_eq!(config.min_bytes, 2048);
     assert_eq!(config.repeated_threshold, 3);
     assert!(config.skeleton);
-    assert_eq!(config.cache_path, ".kcode/prune/cache.db");
+    assert!(
+        std::path::Path::new(&config.cache_path).is_absolute(),
+        "the default prune cache path must be absolute, not CWD-relative"
+    );
+    assert!(
+        config.cache_path.ends_with("prune/cache.db"),
+        "the default prune cache path must be the cache file"
+    );
 
     // `#[serde(default)]` means an absent section in a user's config file is
     // exactly the default (disabled), never a surprise-enabled feature.
