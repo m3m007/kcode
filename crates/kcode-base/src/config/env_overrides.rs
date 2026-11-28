@@ -1123,3 +1123,207 @@ fn parse_env_list(raw: &str) -> Vec<String> {
         .map(ToString::to_string)
         .collect()
 }
+
+#[cfg(test)]
+mod scratch_state_root_tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    const ALL_ENVS: [&str; 6] = [
+        kcode_config_types::STATE_DIR_ENV,
+        "KCODE_PROGRESS_FILE",
+        "KCODE_PLAN_FILE",
+        "KCODE_STATE_FILE",
+        "KCODE_PRUNE_CACHE_PATH",
+        "KCODE_SEARCH_INDEX_PATH",
+    ];
+
+    /// Restores the environment and working directory on drop, including when
+    /// an assertion panics, so one test cannot leak an override into another.
+    struct EnvScope {
+        cwd: Option<PathBuf>,
+        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    }
+
+    impl EnvScope {
+        fn new() -> Self {
+            let saved = ALL_ENVS
+                .iter()
+                .map(|key| (*key, std::env::var_os(key)))
+                .collect();
+            for key in ALL_ENVS {
+                crate::env::remove_var(key);
+            }
+            Self {
+                cwd: std::env::current_dir().ok(),
+                saved,
+            }
+        }
+    }
+
+    impl Drop for EnvScope {
+        fn drop(&mut self) {
+            for (key, value) in &self.saved {
+                match value {
+                    Some(value) => crate::env::set_var(key, value),
+                    None => crate::env::remove_var(key),
+                }
+            }
+            if let Some(cwd) = &self.cwd {
+                let _ = std::env::set_current_dir(cwd);
+            }
+        }
+    }
+
+    /// The five resolved default paths, in a fixed order.
+    fn five_defaults(config: &Config) -> [(&'static str, &str); 5] {
+        [
+            ("progress_file", &config.progress.progress_file),
+            ("plan_file", &config.progress.plan_file),
+            ("state_file", &config.progress.state_file),
+            ("context_prune.cache_path", &config.context_prune.cache_path),
+            ("search_index.index_path", &config.search_index.index_path),
+        ]
+    }
+
+    #[test]
+    fn state_root_from_env() {
+        let _lock = crate::storage::lock_test_env();
+        let _scope = EnvScope::new();
+        let root = tempfile::tempdir().expect("state-root tempdir");
+        crate::env::set_var(kcode_config_types::STATE_DIR_ENV, root.path());
+
+        let config = Config::default();
+        for (name, path) in five_defaults(&config) {
+            let resolved = Path::new(path);
+            assert!(
+                resolved.is_absolute(),
+                "{name} must resolve to an absolute path, got {path:?}"
+            );
+            assert!(
+                resolved.starts_with(root.path()),
+                "{name} must live under KCODE_STATE_DIR {} but was {path:?}",
+                root.path().display()
+            );
+        }
+    }
+
+    #[test]
+    fn state_root_per_repo() {
+        let _lock = crate::storage::lock_test_env();
+        let _scope = EnvScope::new();
+        let repo_a = tempfile::tempdir().expect("repo a");
+        let repo_b = tempfile::tempdir().expect("repo b");
+
+        std::env::set_current_dir(repo_a.path()).expect("chdir repo a");
+        let first = ProgressConfig::default().progress_file;
+        let second = ProgressConfig::default().progress_file;
+        assert_eq!(
+            first, second,
+            "the same working directory must resolve to the same scratch root"
+        );
+
+        std::env::set_current_dir(repo_b.path()).expect("chdir repo b");
+        let other = ProgressConfig::default().progress_file;
+        assert_ne!(
+            first, other,
+            "two different working directories must not share a scratch root"
+        );
+
+        #[cfg(unix)]
+        {
+            let home = std::env::var_os("HOME").expect("HOME is set on unix test hosts");
+            let expected_root = PathBuf::from(home).join(".local").join("state").join("kcode");
+            for path in [&first, &other] {
+                assert!(
+                    Path::new(path).starts_with(&expected_root),
+                    "{path:?} must be under {}",
+                    expected_root.display()
+                );
+            }
+            assert_ne!(
+                Path::new(&first).parent(),
+                Path::new(&other).parent(),
+                "each repo hash must own a distinct directory"
+            );
+        }
+    }
+
+    #[test]
+    fn env_overrides_still_win() {
+        let _lock = crate::storage::lock_test_env();
+        let _scope = EnvScope::new();
+        let root = tempfile::tempdir().expect("state-root tempdir");
+        crate::env::set_var(kcode_config_types::STATE_DIR_ENV, root.path());
+
+        let custom = tempfile::tempdir().expect("override tempdir");
+        let overrides: [(&str, PathBuf); 5] = [
+            ("KCODE_PROGRESS_FILE", custom.path().join("custom-progress.md")),
+            ("KCODE_PLAN_FILE", custom.path().join("custom-plan.md")),
+            ("KCODE_STATE_FILE", custom.path().join("custom-state.json")),
+            ("KCODE_PRUNE_CACHE_PATH", custom.path().join("custom-cache.db")),
+            ("KCODE_SEARCH_INDEX_PATH", custom.path().join("custom-index.db")),
+        ];
+        for (key, value) in &overrides {
+            crate::env::set_var(*key, value);
+        }
+
+        let mut config = Config::default();
+        config.apply_env_overrides();
+
+        assert_eq!(
+            config.progress.progress_file,
+            overrides[0].1.to_string_lossy()
+        );
+        assert_eq!(config.progress.plan_file, overrides[1].1.to_string_lossy());
+        assert_eq!(
+            config.progress.state_file,
+            overrides[2].1.to_string_lossy()
+        );
+        assert_eq!(
+            config.context_prune.cache_path,
+            overrides[3].1.to_string_lossy()
+        );
+        assert_eq!(
+            config.search_index.index_path,
+            overrides[4].1.to_string_lossy()
+        );
+
+        // Sanity: the override really differs from the resolved default, so the
+        // assertion above proves precedence and not an accidental match.
+        let default = Config::default();
+        for (key, value) in &overrides {
+            assert!(
+                !five_defaults(&default)
+                    .iter()
+                    .any(|(_, path)| Path::new(path) == value.as_path()),
+                "{key} override must not equal the resolved default"
+            );
+        }
+    }
+
+    #[test]
+    fn no_cwd_relative_default() {
+        let _lock = crate::storage::lock_test_env();
+        let _scope = EnvScope::new();
+        let cwd = tempfile::tempdir().expect("cwd tempdir");
+        std::env::set_current_dir(cwd.path()).expect("chdir tempdir");
+
+        let config = Config::default();
+        for (name, path) in five_defaults(&config) {
+            let resolved = Path::new(path);
+            assert!(
+                resolved.is_absolute(),
+                "{name} must never default to a relative path, got {path:?}"
+            );
+            assert!(
+                !path.starts_with(".kcode/"),
+                "{name} must not default to a working-tree .kcode path, got {path:?}"
+            );
+            assert!(
+                !path.contains("/.kcode/") && !path.ends_with("/.kcode"),
+                "{name} must not point into a working-tree .kcode dir, got {path:?}"
+            );
+        }
+    }
+}
