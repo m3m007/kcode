@@ -24,3 +24,5 @@ captures/
 # local provider credentials (never commit)
 .jcode/provider-litellm.env
 .kcode/provider-litellm.env
+
+.kcode/
