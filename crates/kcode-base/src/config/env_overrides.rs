@@ -495,6 +495,24 @@ impl Config {
                 trimmed.to_string()
             };
         }
+        if let Ok(v) = std::env::var("KCODE_PLAN_FILE") {
+            // Symmetric with KCODE_PROGRESS_FILE: empty restores the default.
+            let trimmed = v.trim();
+            self.progress.plan_file = if trimmed.is_empty() {
+                ProgressConfig::default().plan_file
+            } else {
+                trimmed.to_string()
+            };
+        }
+        if let Ok(v) = std::env::var("KCODE_STATE_FILE") {
+            // Symmetric with KCODE_PROGRESS_FILE: empty restores the default.
+            let trimmed = v.trim();
+            self.progress.state_file = if trimmed.is_empty() {
+                ProgressConfig::default().state_file
+            } else {
+                trimmed.to_string()
+            };
+        }
         // Deterministic context compression (fork of context-prune).
         if let Ok(v) = std::env::var("KCODE_PRUNE_ENABLED")
             && let Some(parsed) = parse_env_bool(&v)

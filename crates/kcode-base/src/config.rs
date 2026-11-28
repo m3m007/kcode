@@ -128,6 +128,7 @@ const CONFIG_ENV_KEYS: &[&str] = &[
     "KCODE_COMMIT_LOG_KEY",
     "KCODE_RESUME_PROJECT_SCOPE",
     "KCODE_RESUME_TIME",
+    "KCODE_RESUME_OPEN_ELSEWHERE",
     "KCODE_BROWSER_HANDOFF",
     "KCODE_SWARM_STALL_AFTER_SECS",
     "KCODE_SWARM_STALL_NUDGE",
@@ -140,6 +141,9 @@ const CONFIG_ENV_KEYS: &[&str] = &[
     "KCODE_FLUSH_INTERVAL_SECONDS",
     "KCODE_FLUSH_TOKEN_THRESHOLD",
     "KCODE_PROGRESS_FILE",
+    "KCODE_PLAN_FILE",
+    "KCODE_STATE_FILE",
+    "KCODE_STATE_DIR",
     "KCODE_PRUNE_ENABLED",
     "KCODE_PRUNE_MIN_BYTES",
     "KCODE_PRUNE_REPEATED_THRESHOLD",
@@ -290,6 +294,10 @@ const CONFIG_ENV_KEYS: &[&str] = &[
     "KCODE_SCROLL_UP_FALLBACK_KEY",
     "KCODE_SCROLL_UP_KEY",
     "KCODE_SEARXNG_URL",
+    "KCODE_SEARCH_ENABLED",
+    "KCODE_SEARCH_INDEX_PATH",
+    "KCODE_SEARCH_MAX_RESULTS",
+    "KCODE_SEARCH_REFRESH",
     "KCODE_SHOW_AGENTGREP_OUTPUT",
     "KCODE_SHOW_BASH_OUTPUT",
     "KCODE_SHOW_DIFFS",
@@ -308,6 +316,7 @@ const CONFIG_ENV_KEYS: &[&str] = &[
     "KCODE_SWARM_EFFORT",
     "KCODE_SWARM_ROOT_EFFORT",
     "KCODE_SWARM_MODEL",
+    "KCODE_MALFORMED_TOOL_CALL_ROUNDS",
     "KCODE_SWARM_MAX_CONCURRENT_AGENTS",
     "KCODE_SWARM_SPAWN_MODE",
     "KCODE_SWARM_STRIP_LAYOUT",
@@ -340,6 +349,11 @@ struct ConfigCacheFingerprint {
     modified: Option<SystemTime>,
     len: Option<u64>,
     env: Vec<(String, String)>,
+    /// The working directory is an input to the per-repo scratch root defaults
+    /// (`kcode_config_types::scratch_state_root`), so a `-C` chdir after the
+    /// first config load must re-resolve those defaults instead of keeping the
+    /// paths computed for the launch directory.
+    cwd: Option<PathBuf>,
 }
 
 impl ConfigCacheFingerprint {
@@ -353,6 +367,7 @@ impl ConfigCacheFingerprint {
                 .and_then(|metadata| metadata.modified().ok()),
             len: metadata.as_ref().map(std::fs::Metadata::len),
             env: config_env_fingerprint(),
+            cwd: std::env::current_dir().ok(),
         }
     }
 }
